@@ -57,6 +57,7 @@ struct home_nav_scr_data {
     uint8_t standby_after_tts_pending;
     uint8_t music_text_active;
     uint8_t alarm_stopped_pending;
+    uint8_t camera_preview_frame_ready;
     model_battery_status_t last_battery_status;
     model_camera_preview_t camera_preview;
     char current_emoji_name[HOME_EMOJI_NAME_MAX];

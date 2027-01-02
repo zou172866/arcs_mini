@@ -155,6 +155,7 @@ static void camera_preview_capture_timer_abort(struct home_nav_scr_data *scr_dat
 {
     scr_data->img_rec_running = false;
     scr_data->img_rec_triggered = false;
+    scr_data->camera_preview_frame_ready = 0;
     model_camera_preview_reset(&scr_data->camera_preview);
     camera_preview_stop_countdown_timer(scr_data);
     model_camera_preview_publish_state(&scr_data->camera_preview);
@@ -212,6 +213,7 @@ void camera_preview_capture_timer_cb(lv_timer_t *timer)
             scr_data->cap_buf = NULL;
             scr_data->cap_buf_size = 0;
         }
+        scr_data->camera_preview_frame_ready = 0;
 
 #ifdef CONFIG_LISA_CAMERA_CPDMA_TRANSFORM
         scr_data->cap_buf = psram_malloc_align(32, image_size);
@@ -237,6 +239,7 @@ void camera_preview_capture_timer_cb(lv_timer_t *timer)
         camera_preview_capture_timer_abort(scr_data, timer);
         return;
     }
+    scr_data->camera_preview_frame_ready = 1;
 
     /* capture 输出已是显示方向（service_camera 采集时同遍历旋转 90° CW） */
     scr_data->img.data = scr_data->cap_buf;
@@ -281,8 +284,15 @@ void camera_preview_hide(struct home_nav_scr_data *scr_data)
     scr_data->img_rec_triggered = false;
     scr_data->img_rec_is_mcp = 0;
     scr_data->img_rec_is_button = 0;
+    scr_data->camera_preview_frame_ready = 0;
     model_camera_preview_publish_state(&scr_data->camera_preview);
     model_camera_stop();
+}
+
+static void camera_preview_abort_and_reset(struct home_nav_scr_data *scr_data)
+{
+    voice_msg_pub(VOICE_MSG_APP_CAMERA_PREVIEW_EXIT, NULL, 0);
+    home_reset(scr_data);
 }
 
 static void camera_preview_capture_now(struct home_nav_scr_data *scr_data)
@@ -353,7 +363,7 @@ static void camera_preview_capture_now(struct home_nav_scr_data *scr_data)
         LISA_UI_LOGE("Get frame size failed before photo capture: ret=%d, w=%u, h=%u",
                      frame_ret, width, height);
         lisa_ui_toast_show(_("recognition error"));
-        camera_preview_hide(scr_data);
+        camera_preview_abort_and_reset(scr_data);
         return;
     }
     
@@ -365,17 +375,58 @@ static void camera_preview_capture_now(struct home_nav_scr_data *scr_data)
                  model_camera_preview_source_name(
                      model_camera_preview_source_get(&scr_data->camera_preview)),
                  width, height, image_width, image_height, image_size);
-    if (image_size == 0 || scr_data->cap_buf == NULL || scr_data->cap_buf_size < image_size) {
-        LISA_UI_LOGE("Invalid photo buffer size: cap=%u, need=%u", scr_data->cap_buf_size,
-                     image_size);
+    if (image_size == 0) {
+        LISA_UI_LOGE("Invalid photo image size: w=%u, h=%u", image_width, image_height);
         lisa_ui_toast_show(_("recognition error"));
-        camera_preview_hide(scr_data);
+        camera_preview_abort_and_reset(scr_data);
         return;
+    }
+
+    bool need_capture = !scr_data->camera_preview_frame_ready;
+    if (scr_data->cap_buf == NULL || scr_data->cap_buf_size < image_size) {
+        if (scr_data->cap_buf != NULL) {
+            lisa_ui_free(scr_data->cap_buf);
+            scr_data->cap_buf = NULL;
+            scr_data->cap_buf_size = 0;
+        }
+        scr_data->camera_preview_frame_ready = 0;
+#ifdef CONFIG_LISA_CAMERA_CPDMA_TRANSFORM
+        scr_data->cap_buf = psram_malloc_align(32, image_size);
+#else
+        scr_data->cap_buf = lisa_ui_malloc(image_size);
+#endif
+        if (!scr_data->cap_buf) {
+            LISA_UI_LOGE("Failed to alloc photo capture buffer: %u", image_size);
+            lisa_ui_toast_show(_("recognition error"));
+            camera_preview_abort_and_reset(scr_data);
+            return;
+        }
+        scr_data->cap_buf_size = image_size;
+        need_capture = true;
+    }
+
+    if (need_capture) {
+        frame_ret = model_camera_capture(scr_data->cap_buf, image_size);
+        if (frame_ret != 0) {
+            LISA_UI_LOGE("Photo capture failed: %d", frame_ret);
+            lisa_ui_toast_show(_("recognition error"));
+            camera_preview_abort_and_reset(scr_data);
+            return;
+        }
+        scr_data->camera_preview_frame_ready = 1;
+        scr_data->img.header.cf = LV_IMG_CF_TRUE_COLOR;
+        scr_data->img.header.always_zero = 0;
+        scr_data->img.header.reserved = 0;
+        scr_data->img.data = scr_data->cap_buf;
+        scr_data->img.data_size = image_size;
+        scr_data->img.header.w = width;
+        scr_data->img.header.h = height;
+        lisa_ui_llm_primary_img_show(scr_data->view, &scr_data->img);
     }
 
     submit_kind = model_camera_preview_prepare_submit(&scr_data->camera_preview);
     if (submit_kind == MODEL_CAMERA_PREVIEW_SUBMIT_NONE) {
-        camera_preview_hide(scr_data);
+        camera_preview_abort_and_reset(scr_data);
         return;
     }
 
@@ -445,7 +496,7 @@ static void camera_preview_capture_now(struct home_nav_scr_data *scr_data)
         LISA_UI_LOGE("Photo upload submit failed: %d", upload_ret);
         lisa_ui_toast_show(_("recognition error"));
         scr_data->img_rec_in_progress = 0;
-        camera_preview_hide(scr_data);
+        camera_preview_abort_and_reset(scr_data);
         return;
     }
 
@@ -518,6 +569,7 @@ static void camera_preview_handle_start(void *arg, const model_camera_preview_re
         if (ret != 0) {
             LISA_UI_LOGE("Camera init failed for photo preview: %d", ret);
             lisa_ui_toast_show(_("camera unavailable"));
+            camera_preview_abort_and_reset(scr_data);
             return;
         }
     }
@@ -527,11 +579,13 @@ static void camera_preview_handle_start(void *arg, const model_camera_preview_re
         LISA_UI_LOGE("Camera unavailable for photo preview: ret=%d, w=%u, h=%u", ret, width,
                      height);
         lisa_ui_toast_show(_("camera unavailable"));
+        camera_preview_abort_and_reset(scr_data);
         return;
     }
 
     lisa_ui_llm_primary_img_hint_hide(scr_data->view);
     scr_data->finished = 0;
+    scr_data->camera_preview_frame_ready = 0;
     scr_data->work_type = WORK_TYPE_CAMERA;
     model_camera_preview_start_preview(&scr_data->camera_preview, req->source,
                                        req->auto_capture_delay_ms,
