@@ -841,7 +841,8 @@ int wifi_mgr_sta_connect(wifi_mgr_sta_config_t *sta_config, bool asynchronous)
     WIFI_MGR_CHECK(sta_config != NULL, -EINVAL);
 
     uint32_t wait = asynchronous ? LISA_NO_WAIT : CONFIG_WIFI_MGR_CONNECT_TIMEOUT;
-    LISA_LOGD(TAG, "start to connect ssid: %s, pwd: %s", sta_config->ssid, sta_config->pwd);
+    LISA_LOGD(TAG, "start to connect ssid: %s, pwd: %s",
+              sta_config->ssid, sta_config->pwd[0] != '\0' ? "***" : "<empty>");
     LISA_LOGI(TAG, "wifi_mgr_sta_connect: pmk_valid: %d", sta_config->pmk_valid);
 
     if (s_wifi_mgr_obj->auto_connect_obj != NULL) {
@@ -988,6 +989,73 @@ int wifi_mgr_storage_delete_ap(wifi_mgr_sta_config_t *ap_info)
     return wifi_storage_delete_ap(&s_wifi_mgr_obj->storage_ctx, ap_info);
 }
 
+static const wifi_mgr_sta_config_t *select_matching_saved_ap(
+    const wifi_mgr_sta_config_t *hit_info_list, int hit_info_count,
+    const char *scan_ssid, const char *scan_bssid)
+{
+    const wifi_mgr_sta_config_t *wildcard_cfg = NULL;
+
+    if (hit_info_list == NULL || hit_info_count <= 0 ||
+        scan_ssid == NULL || scan_ssid[0] == '\0' || scan_bssid == NULL) {
+        return NULL;
+    }
+
+    for (int i = 0; i < hit_info_count; i++) {
+        if (hit_info_list[i].ssid[0] == '\0' ||
+            strcmp(hit_info_list[i].ssid, scan_ssid) != 0) {
+            continue;
+        }
+        if (hit_info_list[i].bssid[0] != '\0') {
+            if (scan_bssid[0] != '\0' && strcmp(hit_info_list[i].bssid, scan_bssid) == 0) {
+                return &hit_info_list[i];
+            }
+        } else if (wildcard_cfg == NULL) {
+            wildcard_cfg = &hit_info_list[i];
+        }
+    }
+
+    return wildcard_cfg;
+}
+
+static bool find_matching_saved_ap_for_scan(const wifi_mgr_scan_info_t *scan_ap,
+                                            wifi_mgr_sta_config_t *matched_cfg)
+{
+    if (scan_ap == NULL || scan_ap->ssid[0] == '\0') {
+        return false;
+    }
+
+    /* 先按非空 BSSID 精确匹配已保存的网络，避免同 SSID 连接到错误 AP */
+    wifi_mgr_sta_config_t *hit_info_list = NULL;
+    const wifi_mgr_sta_config_t *use_cfg = NULL;
+    if (scan_ap->bssid[0] != '\0') {
+        int hit_info_count = wifi_storage_search_ap(
+            &s_wifi_mgr_obj->storage_ctx, &hit_info_list, SEARCH_BY_BSSID, (void *)scan_ap->bssid);
+        use_cfg = select_matching_saved_ap(
+            hit_info_list, hit_info_count, scan_ap->ssid, scan_ap->bssid);
+    }
+
+    if (use_cfg == NULL) {
+        if (hit_info_list != NULL) {
+            s_wifi_mgr_obj->storage_ctx.ops.free(hit_info_list);
+            hit_info_list = NULL;
+        }
+        int hit_info_count = wifi_storage_search_ap(
+            &s_wifi_mgr_obj->storage_ctx, &hit_info_list, SEARCH_BY_SSID, (void *)scan_ap->ssid);
+        use_cfg = select_matching_saved_ap(
+            hit_info_list, hit_info_count, scan_ap->ssid, scan_ap->bssid);
+    }
+
+    if (use_cfg != NULL && matched_cfg != NULL) {
+        memcpy(matched_cfg, use_cfg, sizeof(*matched_cfg));
+    }
+
+    if (hit_info_list != NULL) {
+        s_wifi_mgr_obj->storage_ctx.ops.free(hit_info_list);
+    }
+
+    return use_cfg != NULL;
+}
+
 static int find_next_ap_from_list(wifi_mgr_scan_info_t *aps_info, int ap_num, wifi_mgr_sta_config_t *next_ap)
 {
     typedef struct {
@@ -1015,46 +1083,14 @@ static int find_next_ap_from_list(wifi_mgr_scan_info_t *aps_info, int ap_num, wi
             LISA_LOGW(TAG, "Skipping AP with empty SSID (%s)", aps_info[idx].bssid);
             continue;
         }
-        
-        /* 先按 BSSID 精确匹配已保存的网络，避免同 SSID 连接到错误 AP */
-        wifi_mgr_sta_config_t *hit_info_list = NULL;
-        int hit_info_count = wifi_storage_search_ap(&s_wifi_mgr_obj->storage_ctx, &hit_info_list, SEARCH_BY_BSSID, aps_info[idx].bssid);
-        if (hit_info_count <= 0 || hit_info_list == NULL) {
-            if (hit_info_list != NULL) {
-                s_wifi_mgr_obj->storage_ctx.ops.free(hit_info_list);
-            }
-            hit_info_list = NULL;
-            hit_info_count = wifi_storage_search_ap(&s_wifi_mgr_obj->storage_ctx, &hit_info_list, SEARCH_BY_SSID, aps_info[idx].ssid);
-            if (hit_info_count <= 0 || hit_info_list == NULL) {
-                if (hit_info_list != NULL) {
-                    s_wifi_mgr_obj->storage_ctx.ops.free(hit_info_list);
-                }
-                continue;
-            }
-        }
-        
-        // 添加到候选列表
-        wifi_mgr_sta_config_t *use_cfg = NULL;
-        for (int i = 0; i < hit_info_count; i++) {
-            if (hit_info_list[i].ssid[0] != '\0') {
-                use_cfg = &hit_info_list[i];
-                break;
-            }
-        }
-        if (use_cfg == NULL) {
-            s_wifi_mgr_obj->storage_ctx.ops.free(hit_info_list);
+
+        wifi_mgr_sta_config_t matched_cfg = {0};
+        if (!find_matching_saved_ap_for_scan(&aps_info[idx], &matched_cfg)) {
             continue;
         }
-        if (use_cfg->bssid[0] != '\0') {
-            char scan_bssid_str[18];
-            snprintf(scan_bssid_str, sizeof(scan_bssid_str), "%s", aps_info[idx].bssid);
-            if (strcmp(use_cfg->bssid, scan_bssid_str) != 0) {
-                s_wifi_mgr_obj->storage_ctx.ops.free(hit_info_list);
-                continue;
-            }
-        }
+
         memcpy(&candidates[candidate_count].scan_info, &aps_info[idx], sizeof(wifi_mgr_scan_info_t));
-        memcpy(&candidates[candidate_count].sta_config, use_cfg, sizeof(wifi_mgr_sta_config_t));
+        memcpy(&candidates[candidate_count].sta_config, &matched_cfg, sizeof(wifi_mgr_sta_config_t));
         // 更新BSSID和RSSI信息（使用扫描结果中的实际值）
         memcpy(&candidates[candidate_count].sta_config.bssid, &aps_info[idx].bssid, sizeof(aps_info[idx].bssid));
         candidates[candidate_count].sta_config.rssi = aps_info[idx].rssi;
@@ -1069,7 +1105,6 @@ static int find_next_ap_from_list(wifi_mgr_scan_info_t *aps_info, int ap_num, wi
         }
         
         candidate_count++;
-        s_wifi_mgr_obj->storage_ctx.ops.free(hit_info_list);
     }
     
     if (candidate_count == 0) {
@@ -1170,32 +1205,12 @@ static wifi_mgr_autoconn_cycle_result_t autoconnect_work_handler(void)
     
     // 先计算有多少个可用AP
     for (int idx = 0; idx < ap_num; idx++) {
-        if (!is_ap_blacklisted(s_wifi_mgr_obj->auto_connect_obj, aps_info[idx].ssid, aps_info[idx].bssid)) {
-            wifi_mgr_sta_config_t *hit_info_list = NULL;
-            int hit_info_count = wifi_storage_search_ap(&s_wifi_mgr_obj->storage_ctx, &hit_info_list, SEARCH_BY_SSID, aps_info[idx].ssid);
-            if ((hit_info_count > 0) && (hit_info_list != NULL)) {
-                wifi_mgr_sta_config_t *use_cfg = NULL;
-                for (int i = 0; i < hit_info_count; i++) {
-                    if (hit_info_list[i].ssid[0] != '\0') {
-                        use_cfg = &hit_info_list[i];
-                        break;
-                    }
-                }
-                if (use_cfg != NULL) {
-                    if (use_cfg->bssid[0] != '\0') {
-                        char scan_bssid_str[18];
-                        snprintf(scan_bssid_str, sizeof(scan_bssid_str), "%s", aps_info[idx].bssid);
-                        if (strcmp(use_cfg->bssid, scan_bssid_str) != 0) {
-                            s_wifi_mgr_obj->storage_ctx.ops.free(hit_info_list);
-                            continue;
-                        }
-                    }
-                    max_attempts++;
-                }
-            }
-            if (hit_info_list != NULL) {
-                s_wifi_mgr_obj->storage_ctx.ops.free(hit_info_list);
-            }
+        if (aps_info[idx].ssid[0] == '\0') {
+            continue;
+        }
+        if (!is_ap_blacklisted(s_wifi_mgr_obj->auto_connect_obj, aps_info[idx].ssid, aps_info[idx].bssid) &&
+            find_matching_saved_ap_for_scan(&aps_info[idx], NULL)) {
+            max_attempts++;
         }
     }
     
@@ -1236,16 +1251,16 @@ static wifi_mgr_autoconn_cycle_result_t autoconnect_work_handler(void)
         }
         if (ret == 0) {
             uint64_t connect_cost_ms = lisa_os_get_tick_ms() - connect_start_ms;
-            LISA_LOGI(TAG, "Successfully connected to ssid: %s, bssid: %s, pwd: %s, channel: %d, rssi: %d", 
-                     best_ap.ssid, best_ap.bssid, best_ap.pwd, best_ap.channel, best_ap.rssi);
+            LISA_LOGI(TAG, "Successfully connected to ssid: %s, bssid: %s, channel: %d, rssi: %d",
+                     best_ap.ssid, best_ap.bssid, best_ap.channel, best_ap.rssi);
             LISA_LOGI(TAG, "Connect cost: %llu ms", (unsigned long long)connect_cost_ms);
             // 连接成功，清除上次尝试记录并重置失败计数
             reset_ap_failure_count(s_wifi_mgr_obj->auto_connect_obj, best_ap.ssid, best_ap.bssid);
             memset(&s_wifi_mgr_obj->auto_connect_obj->last_tried_ap, 0, sizeof(wifi_mgr_last_tried_ap_t));
             connection_success = true;
         } else {
-            LISA_LOGE(TAG, "Failed to connect to ssid: %s, bssid: %s, pwd: %s, channel: %d, rssi: %d", 
-                     best_ap.ssid, best_ap.bssid, best_ap.pwd, best_ap.channel, best_ap.rssi);
+            LISA_LOGE(TAG, "Failed to connect to ssid: %s, bssid: %s, channel: %d, rssi: %d",
+                     best_ap.ssid, best_ap.bssid, best_ap.channel, best_ap.rssi);
             // 增加失败计数并记录失败的AP
             increment_ap_failure_count(s_wifi_mgr_obj->auto_connect_obj, best_ap.ssid, best_ap.bssid);
             strncpy(s_wifi_mgr_obj->auto_connect_obj->last_tried_ap.last_tried_ssid, best_ap.ssid, sizeof(s_wifi_mgr_obj->auto_connect_obj->last_tried_ap.last_tried_ssid) - 1);
@@ -1320,6 +1335,7 @@ int wifi_mgr_auto_connect_stop()
 wifi_mgr_connection_status_t wifi_mgr_sta_get_status()
 {
     wifi_mgr_wifi_status_t wifi_sta_status;
+    wifi_mgr_connection_status_t status;
     if (s_wifi_mgr_obj == NULL) {
         return WIFI_MGR_STA_DISCONNECTED;
     }
@@ -1344,8 +1360,9 @@ wifi_mgr_connection_status_t wifi_mgr_sta_get_status()
         default:
         break;
     }
+    status = s_wifi_mgr_obj->sta_device.sta_status;
     WIFI_MGR_MUTEX_UNLOCK();
-    return s_wifi_mgr_obj->sta_device.sta_status;
+    return status;
 }
 
 static void wifi_mgr_thread(void *arg){

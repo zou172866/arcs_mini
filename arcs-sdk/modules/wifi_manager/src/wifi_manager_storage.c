@@ -607,17 +607,17 @@ int wifi_storage_delete_ap(wifi_storage_ctx_t *ctx, wifi_mgr_sta_config_t *ap_in
     }
     
     wifi_mgr_sta_config_t *matched_list = NULL;
-    LISA_LOGI(TAG,"Delete item, ssid: %s, pwd: %s, bssid: %s", ap_info->ssid, ap_info->pwd, ap_info->bssid);
+    LISA_LOGI(TAG, "Delete item, ssid: %s, bssid: %s", ap_info->ssid, ap_info->bssid);
     int count = wifi_storage_search_ap(ctx, &matched_list, search_mode, search_target);
 
     if (count == 0) {
-        LISA_LOGE(TAG,"Item not found in the WiFi NVS Storage, ssid: %s, pwd: %s, bssid: %s",
-            ap_info->ssid, ap_info->pwd, ap_info->bssid);
+        LISA_LOGE(TAG, "Item not found in the WiFi NVS Storage, ssid: %s, bssid: %s",
+            ap_info->ssid, ap_info->bssid);
         ret = -ENOENT;
         goto __out;
     }
     if (count < 0) {
-        LISA_LOGE(TAG,"Search err, ssid: %s, pwd: %s, bssid: %s", ap_info->ssid, ap_info->pwd, ap_info->bssid);
+        LISA_LOGE(TAG, "Search err, ssid: %s, bssid: %s", ap_info->ssid, ap_info->bssid);
         ret = count;
         goto __out;
     }

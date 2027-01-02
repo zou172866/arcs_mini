@@ -327,12 +327,9 @@ int arcs_wifi_sta_connect(wifi_mgr_wifi_sta_config_t *sta_config, uint32_t timeo
               pcfg->bssid[0], pcfg->bssid[1], pcfg->bssid[2],
               pcfg->bssid[3], pcfg->bssid[4], pcfg->bssid[5]);
     LISA_LOGD(TAG, "SSID: %s", pcfg->ssid);
-    LISA_LOGD(TAG, "Key: %s", pcfg->key);
+    LISA_LOGD(TAG, "Key: %s", pcfg->key[0] != '\0' ? "***" : "<empty>");
     LISA_LOGD(TAG, "Freq: %u/%u", pcfg->freq[0], pcfg->freq[1]);
     LISA_LOGD(TAG, "PMK valid: %d", sta_config->pmk_valid);
-    if (sta_config->pmk_valid) {
-        LISA_LOGD(TAG, "PMK: %02X:%02X:%02X:%02X:%02X:%02X", sta_config->pmk[0], sta_config->pmk[1], sta_config->pmk[2], sta_config->pmk[3], sta_config->pmk[4], sta_config->pmk[5]);
-    }
 
     ret = wifi_sta_connect(pcfg);
     if (ret != LS_OK) {

@@ -1755,6 +1755,281 @@ void test_autoconn_next_interval_should_clamp_to_base_when_cap_below_base(void)
     TEST_ASSERT_EQUAL_UINT32(5000, next);
 }
 
+static int custom_wifi_scan_mesh_second_bssid(wifi_mgr_wifi_scan_info_t *ap_info, uint32_t size, uint32_t timeout)
+{
+    (void)timeout;
+    if (size < 1) {
+        return 0;
+    }
+
+    strcpy(ap_info[0].ssid, "MeshSSID");
+    strcpy(ap_info[0].bssid, "22:22:22:22:22:22");
+    ap_info[0].rssi = -35;
+    ap_info[0].channel = 6;
+    ap_info[0].encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK;
+    return 1;
+}
+
+static int custom_wifi_storage_search_multi_bssid(wifi_storage_ctx_t *ctx, wifi_mgr_sta_config_t **matched_list,
+                                                  wifi_mgr_storage_search_mode_t search_modes, void *target)
+{
+    (void)ctx;
+    if (search_modes == SEARCH_BY_SSID && target && strcmp((const char *)target, "MeshSSID") == 0) {
+        wifi_mgr_sta_config_t *list = mock_mem_ops_get()->calloc(2, sizeof(wifi_mgr_sta_config_t));
+        if (!list) {
+            return -ENOMEM;
+        }
+        strcpy(list[0].ssid, "MeshSSID");
+        strcpy(list[0].pwd, "MeshPwd1");
+        strcpy(list[0].bssid, "11:11:11:11:11:11");
+        list[0].channel = 1;
+        list[0].encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK;
+
+        strcpy(list[1].ssid, "MeshSSID");
+        strcpy(list[1].pwd, "MeshPwd2");
+        strcpy(list[1].bssid, "22:22:22:22:22:22");
+        list[1].channel = 6;
+        list[1].encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK;
+        *matched_list = list;
+        return 2;
+    }
+
+    return 0;
+}
+
+static void test_autoconnect_should_match_non_first_bssid_for_same_ssid(void)
+{
+    mock_wifi_scan_ap_fake.custom_fake = custom_wifi_scan_mesh_second_bssid;
+    wifi_storage_search_ap_fake.custom_fake = custom_wifi_storage_search_multi_bssid;
+    mock_wifi_sta_connect_fake.custom_fake = custom_wifi_sta_connect_success;
+    memset(&s_last_autoconn_cfg, 0, sizeof(s_last_autoconn_cfg));
+
+    wifi_mgr_autoconn_config_t autoconn_cfg = {
+        .interval_ms = 5000,
+    };
+    wifi_mgr_auto_connect_start(&autoconn_cfg);
+    usleep(150000);
+    wifi_mgr_auto_connect_stop();
+    usleep(50000);
+
+    TEST_ASSERT_EQUAL(1, mock_wifi_sta_connect_fake.call_count);
+    TEST_ASSERT_EQUAL_STRING("MeshSSID", s_last_autoconn_cfg.ssid);
+    TEST_ASSERT_EQUAL_STRING("22:22:22:22:22:22", s_last_autoconn_cfg.bssid);
+    TEST_ASSERT_EQUAL_STRING("MeshPwd2", s_last_autoconn_cfg.pwd);
+}
+
+static int custom_wifi_scan_office_wildcard(wifi_mgr_wifi_scan_info_t *ap_info, uint32_t size, uint32_t timeout)
+{
+    (void)timeout;
+    if (size < 1) {
+        return 0;
+    }
+
+    strcpy(ap_info[0].ssid, "OfficeSSID");
+    strcpy(ap_info[0].bssid, "33:33:33:33:33:33");
+    ap_info[0].rssi = -40;
+    ap_info[0].channel = 11;
+    ap_info[0].encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK;
+    return 1;
+}
+
+static int custom_wifi_storage_search_pinned_then_wildcard(wifi_storage_ctx_t *ctx, wifi_mgr_sta_config_t **matched_list,
+                                                           wifi_mgr_storage_search_mode_t search_modes, void *target)
+{
+    (void)ctx;
+    if (search_modes == SEARCH_BY_SSID && target && strcmp((const char *)target, "OfficeSSID") == 0) {
+        wifi_mgr_sta_config_t *list = mock_mem_ops_get()->calloc(2, sizeof(wifi_mgr_sta_config_t));
+        if (!list) {
+            return -ENOMEM;
+        }
+        strcpy(list[0].ssid, "OfficeSSID");
+        strcpy(list[0].pwd, "PinnedPwd");
+        strcpy(list[0].bssid, "11:11:11:11:11:11");
+        list[0].channel = 1;
+        list[0].encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK;
+
+        strcpy(list[1].ssid, "OfficeSSID");
+        strcpy(list[1].pwd, "WildcardPwd");
+        list[1].bssid[0] = '\0';
+        list[1].channel = 11;
+        list[1].encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK;
+        *matched_list = list;
+        return 2;
+    }
+    return 0;
+}
+
+static void test_autoconnect_should_match_wildcard_after_mismatched_bssid_for_same_ssid(void)
+{
+    mock_wifi_scan_ap_fake.custom_fake = custom_wifi_scan_office_wildcard;
+    wifi_storage_search_ap_fake.custom_fake = custom_wifi_storage_search_pinned_then_wildcard;
+    mock_wifi_sta_connect_fake.custom_fake = custom_wifi_sta_connect_success;
+    memset(&s_last_autoconn_cfg, 0, sizeof(s_last_autoconn_cfg));
+
+    wifi_mgr_autoconn_config_t autoconn_cfg = {
+        .interval_ms = 5000,
+    };
+    wifi_mgr_auto_connect_start(&autoconn_cfg);
+    usleep(150000);
+    wifi_mgr_auto_connect_stop();
+    usleep(50000);
+
+    TEST_ASSERT_EQUAL(1, mock_wifi_sta_connect_fake.call_count);
+    TEST_ASSERT_EQUAL_STRING("OfficeSSID", s_last_autoconn_cfg.ssid);
+    TEST_ASSERT_EQUAL_STRING("33:33:33:33:33:33", s_last_autoconn_cfg.bssid);
+    TEST_ASSERT_EQUAL_STRING("WildcardPwd", s_last_autoconn_cfg.pwd);
+}
+
+static int s_empty_ssid_storage_search_count = 0;
+
+static int custom_wifi_scan_only_invalid_bssid(wifi_mgr_wifi_scan_info_t *ap_info, uint32_t size, uint32_t timeout)
+{
+    (void)timeout;
+    if (size < 1) {
+        return 0;
+    }
+
+    strcpy(ap_info[0].ssid, "BadBssidAP");
+    strcpy(ap_info[0].bssid, "invalid-bssid");
+    ap_info[0].rssi = -30;
+    return 1;
+}
+
+static int custom_wifi_storage_search_reject_empty_ssid(wifi_storage_ctx_t *ctx, wifi_mgr_sta_config_t **matched_list,
+                                                        wifi_mgr_storage_search_mode_t search_modes, void *target)
+{
+    (void)ctx;
+    (void)matched_list;
+    if (search_modes == SEARCH_BY_SSID && target && ((const char *)target)[0] == '\0') {
+        s_empty_ssid_storage_search_count++;
+    }
+    return 0;
+}
+
+static void test_autoconnect_should_not_search_storage_for_invalid_bssid_scan(void)
+{
+    s_empty_ssid_storage_search_count = 0;
+    mock_wifi_scan_ap_fake.custom_fake = custom_wifi_scan_only_invalid_bssid;
+    wifi_storage_search_ap_fake.custom_fake = custom_wifi_storage_search_reject_empty_ssid;
+    mock_wifi_sta_connect_fake.custom_fake = custom_wifi_sta_connect_success;
+
+    wifi_mgr_autoconn_config_t autoconn_cfg = {
+        .interval_ms = 5000,
+    };
+    wifi_mgr_auto_connect_start(&autoconn_cfg);
+    usleep(150000);
+    wifi_mgr_auto_connect_stop();
+    usleep(50000);
+
+    TEST_ASSERT_EQUAL(0, s_empty_ssid_storage_search_count);
+    TEST_ASSERT_EQUAL(0, mock_wifi_sta_connect_fake.call_count);
+}
+
+static int s_empty_bssid_storage_search_count = 0;
+
+static int custom_wifi_scan_empty_bssid_unknown_ssid(wifi_mgr_wifi_scan_info_t *ap_info, uint32_t size, uint32_t timeout)
+{
+    (void)timeout;
+    if (size < 1) {
+        return 0;
+    }
+
+    strcpy(ap_info[0].ssid, "UnknownCafe");
+    ap_info[0].bssid[0] = '\0';
+    ap_info[0].rssi = -35;
+    ap_info[0].channel = 1;
+    ap_info[0].encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK;
+    return 1;
+}
+
+static int custom_wifi_storage_search_wildcard_home(wifi_storage_ctx_t *ctx, wifi_mgr_sta_config_t **matched_list,
+                                                    wifi_mgr_storage_search_mode_t search_modes, void *target)
+{
+    (void)ctx;
+    if (search_modes == SEARCH_BY_BSSID && target && ((const char *)target)[0] == '\0') {
+        s_empty_bssid_storage_search_count++;
+        wifi_mgr_sta_config_t *list = mock_mem_ops_get()->calloc(1, sizeof(wifi_mgr_sta_config_t));
+        if (!list) {
+            return -ENOMEM;
+        }
+        strcpy(list[0].ssid, "HomeWiFi");
+        strcpy(list[0].pwd, "HomePwd");
+        list[0].bssid[0] = '\0';
+        *matched_list = list;
+        return 1;
+    }
+    return 0;
+}
+
+static void test_autoconnect_should_not_match_unrelated_ssid_when_scan_bssid_empty(void)
+{
+    s_empty_bssid_storage_search_count = 0;
+    mock_wifi_scan_ap_fake.custom_fake = custom_wifi_scan_empty_bssid_unknown_ssid;
+    wifi_storage_search_ap_fake.custom_fake = custom_wifi_storage_search_wildcard_home;
+    mock_wifi_sta_connect_fake.custom_fake = custom_wifi_sta_connect_success;
+
+    wifi_mgr_autoconn_config_t autoconn_cfg = {
+        .interval_ms = 5000,
+    };
+    wifi_mgr_auto_connect_start(&autoconn_cfg);
+    usleep(150000);
+    wifi_mgr_auto_connect_stop();
+    usleep(50000);
+
+    TEST_ASSERT_EQUAL(0, s_empty_bssid_storage_search_count);
+    TEST_ASSERT_EQUAL(0, mock_wifi_sta_connect_fake.call_count);
+}
+
+static int custom_wifi_scan_renamed_ssid_same_bssid(wifi_mgr_wifi_scan_info_t *ap_info, uint32_t size, uint32_t timeout)
+{
+    (void)timeout;
+    if (size < 1) {
+        return 0;
+    }
+
+    strcpy(ap_info[0].ssid, "NewSSID");
+    strcpy(ap_info[0].bssid, "aa:bb:cc:dd:ee:ff");
+    ap_info[0].rssi = -30;
+    ap_info[0].channel = 6;
+    ap_info[0].encryption_mode = WIFI_MGR_WIFI_AUTH_WPA2_PSK;
+    return 1;
+}
+
+static int custom_wifi_storage_search_old_ssid_same_bssid(wifi_storage_ctx_t *ctx, wifi_mgr_sta_config_t **matched_list,
+                                                          wifi_mgr_storage_search_mode_t search_modes, void *target)
+{
+    (void)ctx;
+    if (search_modes == SEARCH_BY_BSSID && target && strcmp((const char *)target, "aa:bb:cc:dd:ee:ff") == 0) {
+        wifi_mgr_sta_config_t *list = mock_mem_ops_get()->calloc(1, sizeof(wifi_mgr_sta_config_t));
+        if (!list) {
+            return -ENOMEM;
+        }
+        strcpy(list[0].ssid, "OldSSID");
+        strcpy(list[0].pwd, "OldPwd");
+        strcpy(list[0].bssid, "aa:bb:cc:dd:ee:ff");
+        *matched_list = list;
+        return 1;
+    }
+    return 0;
+}
+
+static void test_autoconnect_should_not_match_different_ssid_with_same_bssid(void)
+{
+    mock_wifi_scan_ap_fake.custom_fake = custom_wifi_scan_renamed_ssid_same_bssid;
+    wifi_storage_search_ap_fake.custom_fake = custom_wifi_storage_search_old_ssid_same_bssid;
+    mock_wifi_sta_connect_fake.custom_fake = custom_wifi_sta_connect_success;
+
+    wifi_mgr_autoconn_config_t autoconn_cfg = {
+        .interval_ms = 5000,
+    };
+    wifi_mgr_auto_connect_start(&autoconn_cfg);
+    usleep(150000);
+    wifi_mgr_auto_connect_stop();
+    usleep(50000);
+
+    TEST_ASSERT_EQUAL(0, mock_wifi_sta_connect_fake.call_count);
+}
+
 int main(void)
 {
     
@@ -1821,6 +2096,11 @@ int main(void)
     RUN_TEST(test_wifi_manager_deinit_should_remove_callback_and_deinit);
     RUN_TEST(test_wifi_storage_save_ap_should_reject_empty_ssid);
     RUN_TEST(test_autoconnect_should_skip_invalid_bssid_from_scan);
+    RUN_TEST(test_autoconnect_should_match_non_first_bssid_for_same_ssid);
+    RUN_TEST(test_autoconnect_should_match_wildcard_after_mismatched_bssid_for_same_ssid);
+    RUN_TEST(test_autoconnect_should_not_search_storage_for_invalid_bssid_scan);
+    RUN_TEST(test_autoconnect_should_not_match_unrelated_ssid_when_scan_bssid_empty);
+    RUN_TEST(test_autoconnect_should_not_match_different_ssid_with_same_bssid);
     RUN_TEST(test_wifi_manager_init_storage_fail_should_cleanup_resources);
     RUN_TEST(test_wifi_manager_init_should_fail_when_wifi_ops_init_fails);
     RUN_TEST(test_wifi_manager_init_should_fail_when_add_callback_fails);
