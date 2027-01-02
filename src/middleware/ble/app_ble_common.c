@@ -173,7 +173,8 @@ uint16_t netcfg_ble_notify_wifi(struct netcfg_ble_data *data)
 {
     int status;
 
-    LISA_LOGI(TAG, "Get ssid = %s, pwd = %s", data->ssid, data->pwd);
+    LISA_LOGI(TAG, "Get ssid = %s, pwd = %s",
+              data->ssid, data->pwd[0] != '\0' ? "***" : "<empty>");
 
     status = netcfg_ble_wifi_connect((const int8_t *)data->ssid, (const int8_t *)data->pwd);
     if (status != 0)

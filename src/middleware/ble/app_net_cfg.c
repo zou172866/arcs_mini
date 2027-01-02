@@ -102,7 +102,8 @@ static int netcfg_ble_wifi_connect(const int8_t *ssid, const int8_t *pwd)
     wifi_mgr_sta_config_t sta_config = { 0 };
     strcpy(sta_config.ssid, (const char *)ssid);
     strcpy(sta_config.pwd, (const char *)pwd);
-    LOGI("netcfg_ble_wifi_connect wifi_mgr_sta_connect ssid:%s, pwd:%s", ssid, pwd);
+    LOGI("netcfg_ble_wifi_connect wifi_mgr_sta_connect ssid:%s, pwd:%s",
+         ssid, (pwd && pwd[0] != '\0') ? "***" : "<empty>");
     result = wifi_mgr_sta_connect(&sta_config, false);
 #else
     wifi_connect_cfg_t sta_config = {
@@ -113,7 +114,8 @@ static int netcfg_ble_wifi_connect(const int8_t *ssid, const int8_t *pwd)
     strcpy(sta_config.key, (const char *)pwd);
     result = wifi_sta_connect(&sta_config);
 #endif
-    LISA_LOGI(TAG, "netcfg_ble_wifi_connect ssid:%s, pwd:%s", ssid, pwd);
+    LISA_LOGI(TAG, "netcfg_ble_wifi_connect ssid:%s, pwd:%s",
+              ssid, (pwd && pwd[0] != '\0') ? "***" : "<empty>");
     LISA_LOGI(TAG, "netcfg_ble_wifi_connect result:%d", result);
     return result;
 }
@@ -123,9 +125,11 @@ uint16_t netcfg_ble_notify_wifi(struct netcfg_ble_data *data)
     int status = 0;
 
 #if NETCFG_BLE_DBG
-    NETCFG_BLE_LOGD("[%s]: Get ssid = %s, pwd = %s\n", __func__, data->ssid, data->pwd);
+    NETCFG_BLE_LOGD("[%s]: Get ssid = %s, pwd = %s\n", __func__,
+                    data->ssid, data->pwd[0] != '\0' ? "***" : "<empty>");
 #endif
-    LISA_LOGI(TAG, "Get ssid = %s, pwd = %s\n", data->ssid, data->pwd);
+    LISA_LOGI(TAG, "Get ssid = %s, pwd = %s\n",
+              data->ssid, data->pwd[0] != '\0' ? "***" : "<empty>");
 
     /*
      * Fix me: Instead of directly call wifi connect, we need to create a task handling

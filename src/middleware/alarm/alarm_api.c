@@ -391,7 +391,7 @@ static cJSON *listenai_alarm_list_get(int *out_err)
 	LISA_LOGI(TAG, "Method: GET");
 	LISA_LOGI(TAG, "Headers:");
 	LISA_LOGI(TAG, "  Content-Type: application/json");
-	LISA_LOGI(TAG, "  Authorization: Bearer %s", token);
+	LISA_LOGI(TAG, "  Authorization: Bearer ***");
 	LISA_LOGI(TAG, "  x-product-id: %s", product_id);
 	LISA_LOGI(TAG, "  x-device-id: %s", device_id);
 	LISA_LOGI(TAG, "========================================");
